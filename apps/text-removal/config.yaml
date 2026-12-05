@@ -19,6 +19,7 @@ detection:
   selected: [paddle]
   preprocess: [original]
   scales: [full]
+  rotations: [0]
   fusion: union
   target: overlays
   compare: false
