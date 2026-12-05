@@ -239,8 +239,6 @@ def detect_batch(paths, cfg, ocr_cfg, paddle_class, loader, log):
                             if poly:
                                 mapped.append(replace(d, polygon=poly, detector=name, view=view))
                         results[path]["detections"].extend(mapped)
-                        if name == "paddle":
-                            raw = None
                         results[path]["passes"].append({"detector": name, "view": view,
                             "count": len(mapped), "seconds": round(time.perf_counter()-start, 3), "raw": raw})
                     log(f"{name}: {Path(path).name} — {sum(d.detector == name for d in results[path]['detections'])} candidates")
@@ -309,8 +307,14 @@ def review_overlay(image, detections, names, region_count, title):
         color = COLORS.get(d.detector, "white")
         x1, y1, x2, y2 = d.bbox
         box = (x1, y1+banner, x2, y2+banner)
-        draw.rectangle(box, outline="black", width=width+2)
         draw.rectangle(box, outline=color, width=width)
         pts = [(x, y+banner) for x, y in d.polygon]
         draw.line(pts+[pts[0]], fill=color, width=max(1,width//2))
+        # Mark each contributing detector in a fixed slot so exact overlapping
+        # boxes do not hide the fact that multiple detectors agreed.
+        slot = list(COLORS).index(d.detector) if d.detector in COLORS else 0
+        size = max(6, width*3)
+        sx = max(0, min(w-3*size, x1)) + slot*size
+        sy = max(banner, y1+banner-size)
+        draw.rectangle((sx, sy, sx+size-1, sy+size-1), fill=color)
     return out
