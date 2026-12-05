@@ -38,3 +38,18 @@ python apps/text-removal/test_detectors.py
 ```
 
 The detector backends use the existing Transformers dependencies; live GPU compatibility and quality require validation. Qwen/Florence scores are unavailable and are stored as null, not fabricated confidence. Stroke-level CRAFT/Surya and direct Qwen-Image-2.1 editing are future experiments.
+
+
+## Paddle-only sensitivity and angled text
+
+Defaults are unchanged: `text_det_thresh: 0.20`, `text_det_box_thresh: 0.35`, `text_det_unclip_ratio: 1.5`, `text_det_limit_side_len: 2560`. The governed CLI now exposes optional overrides `--det-thresh`, `--det-box-thresh`, `--det-unclip-ratio`, `--det-limit-side-len`, and `--clahe-clip-limit`.
+
+```bash
+sl run text-remove ~/watermarks/ paddle_angled --output-dir ~/watermark_results/ -- \
+  --detectors paddle --preprocess original clahe --rotations 0 -45 45 \
+  --det-thresh 0.15 --det-box-thresh 0.25 --compare-detectors --dry-run
+```
+
+`--rotations` defaults to 0 and accepts 0, ±15, ±30, ±45, ±60, ±90 and 180 degrees. Positive angles are counterclockwise. Rotations apply only to Paddle and to each selected full/tile/preprocessing view. Expanded rotation canvases preserve the original corners. Inverse affine transforms restore polygon coordinates before any repair mask is built. Mostly-padding detections are rejected; source images are never rotated for editing. Raw pass geometry remains in view coordinates, with the inverse transform and tile offset in `detection_passes`. Per-view counts/timings and candidate provenance appear in the HTML report. Raw candidate counts include repeated detections; grouped region counts merge nearby candidates.
+
+The PP-OCRv6 3.x pipeline exposes four-point rotated detection quadrilaterals through dt_polys/rec_polys. We do not pass the legacy 2.x det_box_type='poly' parameter. For straight diagonal text, quadrilaterals are appropriate; true arbitrary-vertex contours would require a separately validated detector integration.
