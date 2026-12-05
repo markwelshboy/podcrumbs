@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gc
+import hashlib
 import html
 import json
 import math
@@ -42,22 +43,12 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
+from detectors import Detection, detect_batch, detector_names, fuse, intersection, area, review_overlay
+
 console = Console()
 
 
 # ------------------------------- data types ---------------------------------
-
-
-@dataclass
-class Detection:
-    polygon: list[list[int]]
-    text: str
-    score: float
-
-    @property
-    def bbox(self) -> tuple[int, int, int, int]:
-        a = np.asarray(self.polygon, dtype=np.int32)
-        return int(a[:, 0].min()), int(a[:, 1].min()), int(a[:, 0].max()), int(a[:, 1].max())
 
 
 @dataclass
@@ -312,28 +303,17 @@ class PaddleTextDetector:
 
         for res in raw_results:
             data = dict(self._result_mapping(res))
-            raw_json.append(jsonable(data))
+            raw_json.append(jsonable({k: data[k] for k in ("dt_polys", "dt_scores", "rec_polys", "rec_texts", "rec_scores") if k in data}))
 
-            # Prefer recognized polygons because they align with rec_texts/scores.
+            # Retain recognized polygons and unmatched detection-only polygons.
+            # A failed transcription is not evidence that a text region is absent.
             polys = data.get("rec_polys")
             texts = data.get("rec_texts")
             scores = data.get("rec_scores")
-            if texts is None:
-                texts = []
-            if scores is None:
-                scores = []
-
-            if polys is None or len(polys) == 0:
-                # Fallbacks for detection-only or future PaddleOCR result variants.
-                for key in ("dt_polys", "text_det_polys", "polys"):
-                    if data.get(key) is not None:
-                        polys = data[key]
-                        break
-
-            if polys is None:
-                continue
-
-            for i, poly in enumerate(polys):
+            texts = [] if texts is None else texts
+            scores = [] if scores is None else scores
+            recognized = []
+            for i, poly in enumerate(polys if polys is not None else []):
                 arr = np.asarray(poly, dtype=np.int32)
                 if arr.ndim != 2 or arr.shape[0] < 3 or arr.shape[1] != 2:
                     continue
@@ -341,9 +321,23 @@ class PaddleTextDetector:
                 score = float(scores[i]) if i < len(scores) else 1.0
                 if score < min_rec_score:
                     continue
-                detections.append(
-                    Detection(polygon=arr.tolist(), text=text, score=score)
-                )
+                recognized.append(Detection(polygon=arr.tolist(), text=text, score=score))
+            detections.extend(recognized)
+            dt_polys = None
+            for key in ("dt_polys", "text_det_polys", "polys"):
+                if data.get(key) is not None:
+                    dt_polys = data[key]
+                    break
+            dt_scores = data.get("dt_scores")
+            for i, poly in enumerate(dt_polys if dt_polys is not None else []):
+                arr = np.asarray(poly, dtype=np.int32)
+                if arr.ndim != 2 or arr.shape[0] < 3 or arr.shape[1] != 2:
+                    continue
+                d = Detection(polygon=arr.tolist(), text="", score=float(dt_scores[i]) if dt_scores is not None and i < len(dt_scores) else 1.0, kind="unrecognized")
+                if any(intersection(d.bbox, rec.bbox) / max(1, area(d.bbox)) >= .9 and
+                       intersection(d.bbox, rec.bbox) / max(1, area(rec.bbox)) >= .9 for rec in recognized):
+                    continue
+                detections.append(d)
 
         return detections, raw_json
 
@@ -910,6 +904,13 @@ def write_report(out_root: Path, items: list[dict[str, Any]], editor_names: Sequ
             src = f"{html.escape(rel)}/{html.escape(name)}"
             return f'<figure><a href="{src}"><img src="{src}"></a><figcaption>{html.escape(label)}</figcaption></figure>'
 
+        detector_figures = []
+        detector_stats = []
+        for name, stat in meta.get("detector_stats", {}).items():
+            detector_figures.append(img(f"detector_{name}.png", f"{name}: {stat['candidates']} candidates / {stat['regions']} groups"))
+            detector_figures.append(img(f"detector_{name}_mask.png", f"{name} mask"))
+            detector_stats.append(f"<li><b>{html.escape(name)}</b>: {stat['candidates']} candidates, {stat['regions']} grouped regions, "
+                                  f"{stat['passes']} views, {stat['seconds']:.1f}s, mask {100*stat['mask_fraction']:.2f}%</li>")
         editor_figures: list[str] = []
         editor_stats: list[str] = []
         for name in editor_names:
@@ -932,9 +933,13 @@ def write_report(out_root: Path, items: list[dict[str, Any]], editor_names: Sequ
   <p><b>{status}</b> — {detected} selected text detections</p>
   <div class="grid prep">
     {img('original.png', 'Original')}
-    {img('detection.png', 'OCR + context regions')}
-    {img('mask.png', 'Repair mask')}
+    {img('detection_all.png', 'All candidates — color coded')}
+    {img('detection_selected.png', 'Selected for repair')}
+    {img('mask.png', 'Fused repair mask')}
+    {img('detection.png', 'Selected polygons + context crops')}
   </div>
+  <ul>{''.join(detector_stats)}</ul>
+  <div class="grid prep">{''.join(detector_figures)}</div>
   <div class="grid finals">{''.join(editor_figures)}</div>
   <ul>{''.join(editor_stats)}</ul>
   {error_html}
@@ -954,18 +959,26 @@ figcaption {{ text-align:center; color:#bbb; padding:5px; }} pre {{ white-space:
 </style></head><body>
 <h1>Text / watermark removal editor comparison</h1>
 <p>Every editor receives the same OCR-selected context. Each generated crop is independently registered to the untouched source context, then only the local repair mask is blended back.</p>
-<p><a href="comparison.csv">comparison.csv</a></p>
+<p><a href="comparison.csv">Editor comparison CSV</a> · <a href="detection-comparison.csv">Detector comparison CSV</a></p>
 {''.join(cards)}
 </body></html>"""
     (out_root / "report.html").write_text(document, encoding="utf-8")
     write_comparison_csv(out_root, items, editor_names)
+    with (out_root / "detection-comparison.csv").open("w", newline="", encoding="utf-8") as f:
+        fields = ["source", "detector", "candidates", "regions", "passes", "seconds", "mask_fraction"]
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        for item in items:
+            meta = read_metadata(out_root / item["dir"])
+            for name, stat in meta.get("detector_stats", {}).items():
+                writer.writerow({"source": item["source"], "detector": name, **stat})
 
 
 # ------------------------------- preparation ---------------------------------
 
 
 def metadata_to_detections(meta: Mapping[str, Any]) -> list[Detection]:
-    return [Detection(polygon=d["polygon"], text=d.get("text", ""), score=float(d.get("score", 1.0))) for d in meta.get("detections", [])]
+    return [Detection(polygon=d["polygon"], text=d.get("text", ""), score=float(d.get("score", 1.0)), detector=d.get("detector", "paddle"), view=d.get("view", "original"), kind=d.get("kind", "text")) for d in meta.get("detections", [])]
 
 
 def metadata_to_regions(meta: Mapping[str, Any]) -> list[Region]:
@@ -977,14 +990,15 @@ def prepare_image(
     input_root: Path,
     out_root: Path,
     cfg: Mapping[str, Any],
-    detector: PaddleTextDetector,
+    batch_result: dict[str, Any] | None,
     force: bool,
+    prep_key: str,
 ) -> dict[str, Any]:
     key = safe_key(source, input_root if input_root.is_dir() else input_root.parent)
     item_dir = ensure_dir(out_root / key)
     meta_path = item_dir / "metadata.json"
     prior = read_metadata(item_dir)
-    if prior.get("prep_status") == "prepared" and not force:
+    if prior.get("prep_status") == "prepared" and prior.get("prep_key") == prep_key and not force:
         return {"source": str(source), "dir": key, "status": "prepared (cached)", "detections": int(prior.get("selected_detection_count", 0))}
 
     im = load_rgb(source)
@@ -994,14 +1008,40 @@ def prepare_image(
     if bool(out_cfg.get("save_original", True)):
         save_rgb(im, item_dir / "original.png", jpeg_quality)
 
-    detections_all, ocr_raw = detector.detect(im)
-    detections = filter_detections(detections_all, cfg.get("selection", {}))
+    if batch_result is None:
+        raise RuntimeError("Missing detector batch result")
+    if batch_result["errors"]:
+        raise RuntimeError("; ".join(batch_result["errors"]))
+    detections_all = batch_result["detections"]
+    detection_cfg = cfg.get("detection", {})
+    names = detector_names(detection_cfg)
+    selected = filter_detections(detections_all, cfg.get("selection", {}))
+    detections = fuse(selected, detection_cfg.get("fusion", "union"))
     regions = group_detections(detections, im.size, cfg.get("regions", {}))
     dilate_px = int(cfg.get("regions", {}).get("mask_dilate_px", 18))
     full_mask = mask_for_detection_indices(im.size, detections, range(len(detections)), dilate_px)
 
+    # Preparation changed: invalidate only generated editor outputs.
+    for old_name in cfg.get("editors", {}):
+        (item_dir / f"final_{old_name}.png").unlink(missing_ok=True)
+    (item_dir / "final.png").unlink(missing_ok=True)
+    stats = {}
     if bool(out_cfg.get("save_detection_overlay", True)):
         draw_detection_overlay(im, detections, regions).save(item_dir / "detection.png")
+        review_overlay(im, detections_all, names,
+            len(group_detections(detections_all, im.size, cfg.get("regions", {}))), "All detections").save(item_dir / "detection_all.png")
+        review_overlay(im, detections, names, len(regions), "Selected for repair").save(item_dir / "detection_selected.png")
+    for name in names:
+        candidates = [d for d in detections_all if d.detector == name]
+        groups = group_detections(candidates, im.size, cfg.get("regions", {}))
+        mask = mask_for_detection_indices(im.size, candidates, range(len(candidates)), dilate_px)
+        passes = [p for p in batch_result["passes"] if p["detector"] == name]
+        stats[name] = {"candidates": len(candidates), "regions": len(groups),
+                       "seconds": round(sum(p["seconds"] for p in passes), 3),
+                       "passes": len(passes), "mask_fraction": float(np.count_nonzero(mask))/mask.size}
+        if detection_cfg.get("compare", False):
+            review_overlay(im, candidates, [name], len(groups), "Detector").save(item_dir / f"detector_{name}.png")
+            pil_mask(mask).save(item_dir / f"detector_{name}_mask.png")
     if bool(out_cfg.get("save_masks", True)):
         pil_mask(full_mask).save(item_dir / "mask.png")
 
@@ -1021,10 +1061,15 @@ def prepare_image(
         "selected_detection_count": len(detections),
         "detections": [asdict(d) | {"bbox": list(d.bbox)} for d in detections],
         "regions": [{"index": r.index, "detection_indices": r.detection_indices, "bbox": list(r.bbox), "crop_box": list(r.crop_box)} for r in regions],
-        "ocr_raw": ocr_raw,
+        "ocr_raw": [raw for p in batch_result["passes"] if p["detector"] == "paddle" for raw in (p["raw"] or [])],
+        "prep_key": prep_key,
+        "all_detections": [asdict(d) | {"bbox": list(d.bbox)} for d in detections_all],
+        "detector_stats": stats,
+        "detection_passes": batch_result["passes"],
+        "fusion": detection_cfg.get("fusion", "union"),
         "prep_status": "prepared",
         "status": "no text detected" if not detections else "prepared",
-        "editors": prior.get("editors", {}) if isinstance(prior.get("editors"), dict) else {},
+        "editors": {},
     }
     meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     return {"source": str(source), "dir": key, "status": metadata["status"], "detections": len(detections)}
@@ -1171,7 +1216,29 @@ def main() -> int:
     console.print(f"Found [bold]{len(images)}[/bold] image(s).")
     console.print(f"Mode: [bold]{'dry-run' if args.dry_run else ', '.join(editor_names)}[/bold]")
 
-    detector = PaddleTextDetector(cfg.get("ocr", {}))
+    detection_cfg = cfg.get("detection", {})
+    names = detector_names(detection_cfg)
+    if detection_cfg.get("fusion") == "semantic-guided" and "qwen3vl-8b" not in names:
+        raise ValueError("semantic-guided requires qwen3vl-8b")
+    console.print("Detectors: " + ", ".join(names))
+    # Cache identity includes image bytes, preparation config and detector code.
+    preparation = {k: cfg.get(k, {}) for k in ("ocr", "detection", "selection", "regions", "output")}
+    digest = hashlib.sha256(json.dumps(preparation, sort_keys=True).encode())
+    for module in (Path(__file__), Path(__file__).with_name("detectors.py")):
+        digest.update(module.read_bytes())
+    keys = {}
+    pending_sources = []
+    for source in images:
+        h = digest.copy()
+        with source.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024*1024), b""):
+                h.update(chunk)
+        keys[source] = h.hexdigest()
+        prior = read_metadata(out_root / safe_key(source, input_root))
+        if args.force or prior.get("prep_status") != "prepared" or prior.get("prep_key") != keys[source]:
+            pending_sources.append(source)
+    results = detect_batch(pending_sources, detection_cfg, cfg.get("ocr", {}), PaddleTextDetector, load_rgb,
+                           lambda message: console.print(message, markup=False))
     items: list[dict[str, Any]] = []
     prep_failed = 0
     with Progress(SpinnerColumn(), TextColumn("{task.description}"), BarColumn(), TaskProgressColumn(), console=console) as progress:
@@ -1179,7 +1246,7 @@ def main() -> int:
         for source in images:
             progress.update(task, description=f"OCR {source.name}")
             try:
-                item = prepare_image(source, input_root, out_root, cfg, detector, args.force)
+                item = prepare_image(source, input_root, out_root, cfg, results.get(source), args.force, keys[source])
             except Exception as exc:
                 key = safe_key(source, input_root)
                 item_dir = ensure_dir(out_root / key)
