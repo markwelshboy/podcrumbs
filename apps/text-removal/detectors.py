@@ -130,6 +130,75 @@ def views(image, cfg):
                     yield f"{mode}/tile-{x}-{y}", im.crop((x, y, min(x+tile, im.width), min(y+tile, im.height))), (x, y)
 
 
+def rotate_view(image, angle):
+    """Rotate without cropping; return exact inverse affine in view coordinates."""
+    w, h = image.size
+    m = cv2.getRotationMatrix2D(((w-1)/2, (h-1)/2), angle, 1.0)
+    corners = np.array([[0,0],[w-1,0],[w-1,h-1],[0,h-1]], dtype=np.float64)
+    transformed = cv2.transform(corners[None,:,:], m)[0]
+    low = transformed.min(axis=0)
+    high = transformed.max(axis=0)
+    m[:,2] -= low
+    nw, nh = np.ceil(high-low-1e-9).astype(int)+1
+    rotated = cv2.warpAffine(np.asarray(image), m, (int(nw),int(nh)),
+                            flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT,
+                            borderValue=(127,127,127))
+    return Image.fromarray(rotated), cv2.invertAffineTransform(m)
+
+
+def clip_polygon(poly, size):
+    """Clip source-coordinate polygon to the actual tile, not synthetic padding."""
+    points = np.asarray(poly, dtype=float).tolist()
+    w,h = size
+    for axis, bound, sign in ((0,0,1),(0,w-1,-1),(1,0,1),(1,h-1,-1)):
+        if not points:
+            return []
+        output = []
+        previous = points[-1]
+        inside = sign*(previous[axis]-bound) >= 0
+        for current in points:
+            current_inside = sign*(current[axis]-bound) >= 0
+            if current_inside != inside:
+                t = (bound-previous[axis])/(current[axis]-previous[axis])
+                crossing = [previous[i]+t*(current[i]-previous[i]) for i in (0,1)]
+                crossing[axis] = bound
+                output.append(crossing)
+            if current_inside:
+                output.append(current)
+            previous, inside = current, current_inside
+        points = output
+    return points
+
+
+def map_rotated_polygon(poly, inverse, tile_size, offset):
+    points = np.asarray(poly, dtype=np.float64)
+    if points.ndim != 2 or points.shape[0] < 3 or points.shape[1] != 2 or not np.isfinite(points).all():
+        return None
+    points = cv2.transform(points[None,:,:], inverse)[0]
+    clipped = clip_polygon(points, tile_size)
+    if len(clipped) < 3:
+        return None
+    original_area = cv2.contourArea(points.astype(np.float32))
+    clipped_area = cv2.contourArea(np.asarray(clipped, dtype=np.float32))
+    # Discard candidates predominantly in the synthetic rotation padding.
+    if original_area <= 0 or clipped_area / original_area < .5:
+        return None
+    return normalize_polygon(clipped, tile_size, offset)
+
+
+def detector_views(image, cfg, name):
+    angles = list(dict.fromkeys(float(x) for x in cfg.get("rotations", [0]))) if name == "paddle" else [0]
+    if not angles or not all(math.isfinite(a) and -180 <= a <= 180 for a in angles):
+        raise ValueError("Invalid detector rotation angles")
+    for view, tile, offset in views(image, cfg):
+        for angle in angles:
+            if angle == 0:
+                yield view, tile, offset, tile.size, None
+            else:
+                rotated, inverse = rotate_view(tile, angle)
+                yield f"{view}/rot{angle:+g}", rotated, offset, tile.size, inverse
+
+
 class FlorenceDetector:
     def __init__(self, cfg):
         import torch
@@ -232,17 +301,20 @@ def detect_batch(paths, cfg, ocr_cfg, paddle_class, loader, log):
             for path in paths:
                 try:
                     im = loader(path)
-                    for view, image, offset in views(im, cfg):
+                    for view, image, offset, tile_size, inverse in detector_views(im, cfg, name):
                         start = time.perf_counter()
                         dets, raw = model.detect(image)
                         mapped = []
                         for d in dets:
-                            poly = normalize_polygon(d.polygon, image.size, offset)
+                            poly = (normalize_polygon(d.polygon, tile_size, offset) if inverse is None
+                                    else map_rotated_polygon(d.polygon, inverse, tile_size, offset))
                             if poly:
                                 mapped.append(replace(d, polygon=poly, detector=name, view=view))
                         results[path]["detections"].extend(mapped)
                         results[path]["passes"].append({"detector": name, "view": view,
-                            "count": len(mapped), "seconds": round(time.perf_counter()-start, 3), "raw": raw})
+                            "count": len(mapped), "seconds": round(time.perf_counter()-start, 3), "raw": raw,
+                            "tile_offset": list(offset), "tile_size": list(tile_size),
+                            "view_to_tile_affine": inverse.tolist() if inverse is not None else [[1,0,0],[0,1,0]]})
                     log(f"{name}: {Path(path).name} — {sum(d.detector == name for d in results[path]['detections'])} candidates")
                 except Exception as exc:
                     results[path]["errors"].append(f"{name}: {type(exc).__name__}: {exc}")
@@ -303,7 +375,9 @@ def review_overlay(image, detections, names, region_count, title):
     for i, name in enumerate(names, 2):
         count = sum(d.detector == name for d in detections)
         enhanced = sum(d.detector == name and d.view.startswith("clahe") for d in detections)
-        draw.text((margin, margin+i*step), f"{NAMES.get(name,name)}: {count} ({enhanced} CLAHE)",
+        rotated = sum(d.detector == name and "/rot" in d.view for d in detections)
+        suffix = f", {rotated} rotated" if rotated else ""
+        draw.text((margin, margin+i*step), f"{NAMES.get(name,name)}: {count} ({enhanced} CLAHE{suffix})",
                   font=font, fill=COLORS.get(name, "white"))
     width = max(2, round(w/550))
     for d in detections:
