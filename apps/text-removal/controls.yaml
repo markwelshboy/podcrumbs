@@ -44,6 +44,45 @@ controls:
     choices: [cpu, cuda]
     default: cpu
     help: PaddleOCR execution device.
+  det_thresh:
+    flag: --det-thresh
+    type: number
+    default: null
+    minimum: 0.001
+    maximum: 1.0
+    help: Paddle pixel probability threshold (config default 0.20).
+  det_box_thresh:
+    flag: --det-box-thresh
+    type: number
+    default: null
+    minimum: 0.001
+    maximum: 1.0
+    help: Paddle candidate box score threshold (config default 0.35).
+  det_unclip_ratio:
+    flag: --det-unclip-ratio
+    type: number
+    default: null
+    minimum: 0.01
+    help: Paddle text polygon expansion ratio (config default 1.5).
+  det_limit_side_len:
+    flag: --det-limit-side-len
+    type: integer
+    default: null
+    minimum: 32
+    help: Paddle detection maximum side length (config default 2560).
+  clahe_clip_limit:
+    flag: --clahe-clip-limit
+    type: number
+    default: null
+    minimum: 0.01
+    help: CLAHE luminance clip limit (config default 2.0).
+  rotations:
+    flag: --rotations
+    type: multi_choice
+    metavar: DEG
+    choices: ["0", "-45", "45", "-90", "90", "180", "-30", "30", "-60", "60", "-15", "15"]
+    default: ["0"]
+    help: Paddle-only detection view rotations in degrees, positive counterclockwise.
   editors:
     flag: --editors
     type: multi_choice
