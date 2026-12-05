@@ -31,6 +31,18 @@ def main() -> int:
     cfg.setdefault("input", {})["recursive"] = bool(resolved["recursive"])
     cfg.setdefault("selection", {})["include_regex"] = resolved["include_regex"]
     cfg["selection"]["exclude_regex"] = resolved["exclude_regex"]
+    detection = cfg.setdefault("detection", {})
+    detection.update({
+        "selected": list(dict.fromkeys(resolved["detectors"])),
+        "preprocess": list(dict.fromkeys(resolved["preprocess"])),
+        "scales": list(dict.fromkeys(resolved["detection_scale"])),
+        "fusion": resolved["fusion"],
+        "target": resolved["detect_target"],
+        "compare": bool(resolved["compare_detectors"]),
+    })
+    if detection["fusion"] == "semantic-guided" and "qwen3vl-8b" not in detection["selected"]:
+        parser.error("--fusion semantic-guided requires --detectors qwen3vl-8b")
+    cfg.setdefault("ocr", {})["device"] = "gpu:0" if resolved["ocr_device"] == "cuda" else "cpu"
     editors = list(resolved["editors"])
     cfg["benchmark"] = {
         "default_editor": editors[0],
