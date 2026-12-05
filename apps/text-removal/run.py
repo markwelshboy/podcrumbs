@@ -36,13 +36,27 @@ def main() -> int:
         "selected": list(dict.fromkeys(resolved["detectors"])),
         "preprocess": list(dict.fromkeys(resolved["preprocess"])),
         "scales": list(dict.fromkeys(resolved["detection_scale"])),
+        "rotations": list(dict.fromkeys(int(x) for x in resolved["rotations"])),
         "fusion": resolved["fusion"],
         "target": resolved["detect_target"],
         "compare": bool(resolved["compare_detectors"]),
     })
     if detection["fusion"] == "semantic-guided" and "qwen3vl-8b" not in detection["selected"]:
         parser.error("--fusion semantic-guided requires --detectors qwen3vl-8b")
-    cfg.setdefault("ocr", {})["device"] = "gpu:0" if resolved["ocr_device"] == "cuda" else "cpu"
+    ocr = cfg.setdefault("ocr", {})
+    ocr["device"] = "gpu:0" if resolved["ocr_device"] == "cuda" else "cpu"
+    for control, key in (
+        ("det_thresh", "text_det_thresh"),
+        ("det_box_thresh", "text_det_box_thresh"),
+        ("det_unclip_ratio", "text_det_unclip_ratio"),
+        ("det_limit_side_len", "text_det_limit_side_len"),
+    ):
+        if resolved[control] is not None:
+            ocr[key] = resolved[control]
+    if resolved["clahe_clip_limit"] is not None:
+        detection.setdefault("clahe", {})["clip_limit"] = resolved["clahe_clip_limit"]
+    if any(detection["rotations"]) and "paddle" not in detection["selected"]:
+        parser.error("--rotations requires the paddle detector")
     editors = list(resolved["editors"])
     cfg["benchmark"] = {
         "default_editor": editors[0],
