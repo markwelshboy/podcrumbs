@@ -8,11 +8,13 @@ import unittest
 from pathlib import Path
 
 from PIL import Image
+import cv2
+import numpy as np
 
 APP = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP))
 
-from detectors import Detection, bbox_polygon, clahe, detect_batch, fuse, parse_qwen, review_overlay, views
+from detectors import Detection, bbox_polygon, clahe, detect_batch, fuse, parse_qwen, review_overlay, views, rotate_view, map_rotated_polygon, detector_views
 from remove_text import PaddleTextDetector, metadata_to_detections, prepare_image, write_report
 
 
@@ -61,6 +63,31 @@ class GeometryTests(unittest.TestCase):
         self.assertTrue(any(offset == (476,76) for _,_,offset in tiles))
         self.assertTrue(all(tile.width <= 1024 and tile.height <= 1024 for _,tile,_ in tiles))
         self.assertTrue(any(name.startswith("clahe") for name,_,_ in tiles))
+
+    def test_rotated_polygons_round_trip_and_padding(self):
+        image = Image.new("RGB", (160, 100))
+        polygon = np.array([[15, 20], [125, 25], [124, 39], [14, 34]], dtype=np.float64)
+        for angle in (-45, 45, -90, 90, 180):
+            rotated, inverse = rotate_view(image, angle)
+            forward = cv2.invertAffineTransform(inverse)
+            points = cv2.transform(polygon[None,:,:], forward)[0]
+            self.assertTrue((points >= -1e-6).all())
+            self.assertTrue((points[:,0] <= rotated.width-1+1e-6).all())
+            self.assertTrue((points[:,1] <= rotated.height-1+1e-6).all())
+            mapped = map_rotated_polygon(points, inverse, image.size, (30,40))
+            self.assertEqual(mapped, (polygon.astype(int)+[30,40]).tolist())
+        rotated, inverse = rotate_view(image, 45)
+        padding = cv2.transform(np.array([[[-30.,-30.],[-15.,-30.],[-15.,-15.],[-30.,-15.]]]), cv2.invertAffineTransform(inverse))[0]
+        self.assertIsNone(map_rotated_polygon(padding, inverse, image.size, (0,0)))
+
+    def test_rotation_views_are_paddle_only_and_optional(self):
+        image = Image.new("RGB", (160,100))
+        cfg = {"rotations":[0,-45,45],"preprocess":["original","clahe"]}
+        paddle = list(detector_views(image,cfg,"paddle"))
+        self.assertEqual(len(paddle),6)
+        self.assertEqual([v[0] for v in paddle[:3]], ["original/full","original/full/rot-45","original/full/rot+45"])
+        self.assertEqual(len(list(detector_views(image,cfg,"florence"))),2)
+        self.assertIsNone(list(detector_views(image,{},"paddle"))[0][-1])
 
     def test_fusion_retains_semantic_fallback(self):
         semantic = rect((50,50,150,75),"qwen3vl-8b")
