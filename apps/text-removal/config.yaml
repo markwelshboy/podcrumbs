@@ -15,6 +15,29 @@ ocr:
   text_det_unclip_ratio: 1.5
   min_rec_score: 0.0
 
+detection:
+  selected: [paddle]
+  preprocess: [original]
+  scales: [full]
+  fusion: union
+  target: overlays
+  compare: false
+  tile_size: 1024
+  tile_overlap: 0.20
+  clahe:
+    clip_limit: 2.0
+    tile_grid_size: [8, 8]
+  florence:
+    model: microsoft/Florence-2-large-ft
+    revision: 7c0fd5647b7d9dc0670820f053197167946cc26f
+    device: cuda
+    max_new_tokens: 1024
+  qwen3vl-8b:
+    model: Qwen/Qwen3-VL-8B-Instruct
+    device: cuda
+    max_pixels: 2097152
+    max_new_tokens: 2048
+
 selection: {}
 
 regions:
