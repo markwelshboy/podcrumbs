@@ -28,8 +28,7 @@ detection:
     clip_limit: 2.0
     tile_grid_size: [8, 8]
   florence:
-    model: microsoft/Florence-2-large-ft
-    revision: 7c0fd5647b7d9dc0670820f053197167946cc26f
+    model: florence-community/Florence-2-large-ft
     device: cuda
     max_new_tokens: 1024
   qwen3vl-8b:
