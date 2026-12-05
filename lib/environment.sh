@@ -58,5 +58,6 @@ crumb_install_base() {
 
 crumb_install_requirements() {
   local py="$1"
+  shift
   "$py" -I -m pip install -c "$(dirname "$py")/../podcrumbs-torch.constraints" "$@"
 }
