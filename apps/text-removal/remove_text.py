@@ -262,6 +262,8 @@ class PaddleTextDetector:
                 kwargs[key] = self.cfg[key]
 
         console.print(f"[cyan]Loading PaddleOCR[/cyan] ({kwargs['engine']}, {kwargs['device']})")
+        console.print("PaddleOCR detection parameters: " + ", ".join(
+            f"{key}={value}" for key, value in kwargs.items() if key.startswith("text_det_")))
         self._ocr = PaddleOCR(**kwargs)
 
     @staticmethod
@@ -912,6 +914,13 @@ def write_report(out_root: Path, items: list[dict[str, Any]], editor_names: Sequ
             detector_figures.append(img(f"detector_{name}_mask.png", f"{name} mask"))
             detector_stats.append(f"<li><b>{html.escape(name)}</b>: {stat['candidates']} candidates, {stat['regions']} grouped regions, "
                                   f"{stat['passes']} views, {stat['seconds']:.1f}s, mask {100*stat['mask_fraction']:.2f}%</li>")
+        pass_rows = []
+        for p in meta.get("detection_passes", []):
+            pass_rows.append("<tr>" + "".join(f"<td>{html.escape(str(v))}</td>" for v in
+                (p.get("detector", ""), p.get("view", ""), p.get("count", 0), p.get("seconds", 0))) + "</tr>")
+        pass_table = ("<details><summary>Detection passes and timings</summary>"
+                      "<table><thead><tr><th>Detector</th><th>View</th><th>Candidates</th><th>Seconds</th></tr></thead><tbody>"
+                      + "".join(pass_rows) + "</tbody></table></details>") if pass_rows else ""
         candidate_rows = []
         for d in meta.get("all_detections", []):
             candidate_rows.append("<tr>" + "".join(
@@ -951,6 +960,7 @@ def write_report(out_root: Path, items: list[dict[str, Any]], editor_names: Sequ
     {img('detection.png', 'Selected polygons + context crops')}
   </div>
   <ul>{''.join(detector_stats)}</ul>
+  {pass_table}
   {candidate_table}
   <div class="grid prep">{''.join(detector_figures)}</div>
   <div class="grid finals">{''.join(editor_figures)}</div>
@@ -1088,6 +1098,8 @@ def prepare_image(
         "detector_stats": stats,
         "detection_passes": batch_result["passes"],
         "fusion": detection_cfg.get("fusion", "union"),
+        "ocr_config": dict(cfg.get("ocr", {})),
+        "detection_config": dict(detection_cfg),
         "prep_status": "prepared",
         "status": "no text detected" if not detections else "prepared",
         "editors": {},
