@@ -318,8 +318,8 @@ class PaddleTextDetector:
                 if arr.ndim != 2 or arr.shape[0] < 3 or arr.shape[1] != 2:
                     continue
                 text = str(texts[i]) if i < len(texts) else ""
-                score = float(scores[i]) if i < len(scores) else 1.0
-                if score < min_rec_score:
+                score = float(scores[i]) if i < len(scores) else None
+                if score is not None and score < min_rec_score:
                     continue
                 recognized.append(Detection(polygon=arr.tolist(), text=text, score=score))
             detections.extend(recognized)
@@ -333,7 +333,7 @@ class PaddleTextDetector:
                 arr = np.asarray(poly, dtype=np.int32)
                 if arr.ndim != 2 or arr.shape[0] < 3 or arr.shape[1] != 2:
                     continue
-                d = Detection(polygon=arr.tolist(), text="", score=float(dt_scores[i]) if dt_scores is not None and i < len(dt_scores) else 1.0, kind="unrecognized")
+                d = Detection(polygon=arr.tolist(), text="", score=float(dt_scores[i]) if dt_scores is not None and i < len(dt_scores) else None, kind="unrecognized")
                 if any(intersection(d.bbox, rec.bbox) / max(1, area(d.bbox)) >= .9 and
                        intersection(d.bbox, rec.bbox) / max(1, area(rec.bbox)) >= .9 for rec in recognized):
                     continue
@@ -425,7 +425,8 @@ def draw_detection_overlay(im: Image.Image, dets: Sequence[Detection], regions: 
     for i, d in enumerate(dets):
         pts = [tuple(p) for p in d.polygon]
         draw.line(pts + [pts[0]], fill=(255, 60, 60), width=max(2, im.width // 1000))
-        label = f"{i}: {d.text[:40]} ({d.score:.2f})"
+        score = f"{d.score:.2f}" if d.score is not None else "n/a"
+        label = f"{i}: {d.text[:40]} ({score})"
         x, y = d.bbox[0], max(0, d.bbox[1] - 16)
         draw.text((x, y), label, fill=(255, 255, 0))
     for r in regions:
@@ -911,6 +912,15 @@ def write_report(out_root: Path, items: list[dict[str, Any]], editor_names: Sequ
             detector_figures.append(img(f"detector_{name}_mask.png", f"{name} mask"))
             detector_stats.append(f"<li><b>{html.escape(name)}</b>: {stat['candidates']} candidates, {stat['regions']} grouped regions, "
                                   f"{stat['passes']} views, {stat['seconds']:.1f}s, mask {100*stat['mask_fraction']:.2f}%</li>")
+        candidate_rows = []
+        for d in meta.get("all_detections", []):
+            candidate_rows.append("<tr>" + "".join(
+                f"<td>{html.escape(str(v))}</td>" for v in
+                (d.get("detector", ""), d.get("view", ""), d.get("text", "") or "(unreadable)",
+                 d.get("kind", ""), d.get("bbox", []))) + "</tr>")
+        candidate_table = ("<details><summary>All candidate coordinates and provenance</summary>"
+                           "<table><thead><tr><th>Detector</th><th>View</th><th>Text</th><th>Kind</th><th>Source bbox</th></tr></thead>"
+                           "<tbody>" + "".join(candidate_rows) + "</tbody></table></details>") if candidate_rows else ""
         editor_figures: list[str] = []
         editor_stats: list[str] = []
         for name in editor_names:
@@ -930,15 +940,18 @@ def write_report(out_root: Path, items: list[dict[str, Any]], editor_names: Sequ
         cards.append(f"""
 <section class="card">
   <h2>{html.escape(item['source'])}</h2>
-  <p><b>{status}</b> — {detected} selected text detections</p>
-  <div class="grid prep">
+  <p><b>{status}</b> — {meta.get('all_detection_count', detected)} raw candidates, {meta.get('all_grouped_region_count', len(meta.get('regions', [])))} candidate groups · {detected} selected polygons / {len(meta.get('regions', []))} repair groups · {100*meta.get('selected_mask_fraction', 0):.2f}% repair mask · {html.escape(str(meta.get('fusion', 'union')))}</p>
+  <div class="grid overview">
     {img('original.png', 'Original')}
     {img('detection_all.png', 'All candidates — color coded')}
+  </div>
+  <div class="grid prep">
     {img('detection_selected.png', 'Selected for repair')}
     {img('mask.png', 'Fused repair mask')}
     {img('detection.png', 'Selected polygons + context crops')}
   </div>
   <ul>{''.join(detector_stats)}</ul>
+  {candidate_table}
   <div class="grid prep">{''.join(detector_figures)}</div>
   <div class="grid finals">{''.join(editor_figures)}</div>
   <ul>{''.join(editor_stats)}</ul>
@@ -955,10 +968,13 @@ a {{ color:#8bd5ff; }} .card {{ border:1px solid #444; border-radius:12px; paddi
 .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin-bottom:14px; }}
 figure {{ margin:0; }} img {{ width:100%; height:340px; object-fit:contain; background:#080808; border-radius:8px; }}
 figcaption {{ text-align:center; color:#bbb; padding:5px; }} pre {{ white-space:pre-wrap; color:#ffaaaa; }}
+.overview {{ grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); }} .overview img {{ height: min(60vh,650px); }}
+table {{ border-collapse:collapse; width:100%; font-size:13px; }} td,th {{ border-bottom:1px solid #444; padding:6px; text-align:left; overflow-wrap:anywhere; }}
+details {{ margin-bottom:12px; }} summary {{ cursor:pointer; color:#8bd5ff; }}
 .finals {{ border-top:1px solid #333; padding-top:14px; }} ul {{ color:#ccc; }}
 </style></head><body>
 <h1>Text / watermark removal editor comparison</h1>
-<p>Every editor receives the same OCR-selected context. Each generated crop is independently registered to the untouched source context, then only the local repair mask is blended back.</p>
+<p>Review the full-image candidate overlay first. Cyan = PaddleOCR, orange = Florence, magenta = Qwen3-VL. Raw candidate counts include overlapping views; grouped regions merge nearby candidates. Click any image for the full-resolution view. Editors receive only the selected repair regions and blend back into the original source.</p>
 <p><a href="comparison.csv">Editor comparison CSV</a> · <a href="detection-comparison.csv">Detector comparison CSV</a></p>
 {''.join(cards)}
 </body></html>"""
@@ -978,7 +994,7 @@ figcaption {{ text-align:center; color:#bbb; padding:5px; }} pre {{ white-space:
 
 
 def metadata_to_detections(meta: Mapping[str, Any]) -> list[Detection]:
-    return [Detection(polygon=d["polygon"], text=d.get("text", ""), score=float(d.get("score", 1.0)), detector=d.get("detector", "paddle"), view=d.get("view", "original"), kind=d.get("kind", "text")) for d in meta.get("detections", [])]
+    return [Detection(polygon=d["polygon"], text=d.get("text", ""), score=float(d["score"]) if d.get("score") is not None else None, detector=d.get("detector", "paddle"), view=d.get("view", "original"), kind=d.get("kind", "text")) for d in meta.get("detections", [])]
 
 
 def metadata_to_regions(meta: Mapping[str, Any]) -> list[Region]:
@@ -1025,6 +1041,8 @@ def prepare_image(
     for old_name in cfg.get("editors", {}):
         (item_dir / f"final_{old_name}.png").unlink(missing_ok=True)
     (item_dir / "final.png").unlink(missing_ok=True)
+    for old_path in item_dir.glob("detector_*.png"):
+        old_path.unlink()
     stats = {}
     if bool(out_cfg.get("save_detection_overlay", True)):
         draw_detection_overlay(im, detections, regions).save(item_dir / "detection.png")
@@ -1057,7 +1075,10 @@ def prepare_image(
     metadata: dict[str, Any] = {
         "source": str(source),
         "source_size": [W, H],
-        "all_ocr_detection_count": len(detections_all),
+        "all_ocr_detection_count": sum(d.detector == "paddle" for d in detections_all),
+        "all_detection_count": len(detections_all),
+        "all_grouped_region_count": len(group_detections(detections_all, im.size, cfg.get("regions", {}))),
+        "selected_mask_fraction": float(np.count_nonzero(full_mask))/full_mask.size,
         "selected_detection_count": len(detections),
         "detections": [asdict(d) | {"bbox": list(d.bbox)} for d in detections],
         "regions": [{"index": r.index, "detection_indices": r.detection_indices, "bbox": list(r.bbox), "crop_box": list(r.crop_box)} for r in regions],
