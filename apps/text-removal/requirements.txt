@@ -14,3 +14,7 @@ PyYAML>=6.0
 rich>=13.9
 tqdm>=4.67
 paddleocr>=3.5
+
+# Florence-2 remote-code model dependencies
+timm>=1.0
+einops>=0.8
