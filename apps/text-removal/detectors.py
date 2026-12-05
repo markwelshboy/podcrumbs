@@ -21,7 +21,7 @@ NAMES = {"paddle": "PaddleOCR", "florence": "Florence-2", "qwen3vl-8b": "Qwen3-V
 class Detection:
     polygon: list[list[int]]
     text: str
-    score: float = 1.0
+    score: float | None = None
     detector: str = "paddle"
     view: str = "original"
     kind: str = "text"
@@ -133,15 +133,17 @@ def views(image, cfg):
 class FlorenceDetector:
     def __init__(self, cfg):
         import torch
-        from transformers import AutoProcessor, AutoModelForCausalLM
+        from transformers import AutoProcessor, Florence2ForConditionalGeneration
         self.torch = torch
         self.device = cfg.get("device", "cuda")
         self.dtype = torch.float32 if self.device == "cpu" else torch.float16
-        model = cfg.get("model", "microsoft/Florence-2-large-ft")
-        revision = cfg.get("revision", "7c0fd5647b7d9dc0670820f053197167946cc26f")
-        self.processor = AutoProcessor.from_pretrained(model, revision=revision, trust_remote_code=True)
-        self.model = AutoModelForCausalLM.from_pretrained(
-            model, revision=revision, trust_remote_code=True, torch_dtype=self.dtype,
+        # Official Transformers-converted Microsoft checkpoint avoids legacy
+        # remote-code and KV-cache compatibility issues.
+        model = cfg.get("model", "florence-community/Florence-2-large-ft")
+        revision = cfg.get("revision")
+        self.processor = AutoProcessor.from_pretrained(model, revision=revision)
+        self.model = Florence2ForConditionalGeneration.from_pretrained(
+            model, revision=revision, torch_dtype=self.dtype,
             attn_implementation="eager").to(self.device).eval()
         self.max_tokens = int(cfg.get("max_new_tokens", 1024))
 
@@ -292,12 +294,13 @@ def review_overlay(image, detections, names, region_count, title):
         font = ImageFont.load_default(size=font_size)
     step = font_size + 10
     margin = max(6, font_size//2)
-    banner = (len(names)+1)*step+2*margin
+    banner = (len(names)+2)*step+2*margin
     out = Image.new("RGB", (w, h+banner), "#111820")
     out.paste(image, (0, banner))
     draw = ImageDraw.Draw(out)
-    draw.text((margin, margin), f"{title}: {len(detections)} candidates / {region_count} grouped regions", font=font, fill="white")
-    for i, name in enumerate(names, 1):
+    draw.text((margin, margin), title, font=font, fill="white")
+    draw.text((margin, margin+step), f"{len(detections)} candidates / {region_count} groups", font=font, fill="white")
+    for i, name in enumerate(names, 2):
         count = sum(d.detector == name for d in detections)
         enhanced = sum(d.detector == name and d.view.startswith("clahe") for d in detections)
         draw.text((margin, margin+i*step), f"{NAMES.get(name,name)}: {count} ({enhanced} CLAHE)",
