@@ -1,5 +1,49 @@
 schema: 1
 controls:
+  detectors:
+    flag: --detectors
+    type: multi_choice
+    metavar: DETECTOR
+    choices: [paddle, florence, qwen3vl-8b]
+    default: [paddle]
+    help: Run selected detectors sequentially across the batch.
+  preprocess:
+    flag: --preprocess
+    type: multi_choice
+    metavar: VIEW
+    choices: [original, clahe]
+    default: [original]
+    help: Detection-only views; source pixels remain unchanged.
+  detection_scale:
+    flag: --detection-scale
+    type: multi_choice
+    metavar: SCALE
+    choices: [full, tiled]
+    default: [full]
+    help: Full image and/or overlapping native-resolution tiles.
+  fusion:
+    flag: --fusion
+    type: choice
+    choices: [union, semantic-guided]
+    default: union
+    help: Union all selected candidates or gate spatial detections using Qwen.
+  detect_target:
+    flag: --detect-target
+    type: choice
+    choices: [timestamps, overlays, all-text]
+    default: overlays
+    help: Semantic target for Qwen; other detectors remain general text detectors.
+  compare_detectors:
+    flag: --compare-detectors
+    type: flag
+    default: false
+    help: Save each detector's individual full-image overlay and mask.
+  ocr_device:
+    flag: --ocr-device
+    type: choice
+    choices: [cpu, cuda]
+    default: cpu
+    help: PaddleOCR execution device.
   editors:
     flag: --editors
     type: multi_choice
