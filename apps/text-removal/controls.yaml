@@ -1,0 +1,139 @@
+schema: 1
+controls:
+  detectors:
+    flag: --detectors
+    type: multi_choice
+    metavar: DETECTOR
+    choices: [paddle, florence, qwen3vl-8b]
+    default: [paddle]
+    help: Run selected detectors sequentially across the batch.
+  preprocess:
+    flag: --preprocess
+    type: multi_choice
+    metavar: VIEW
+    choices: [original, clahe]
+    default: [original]
+    help: Detection-only views; source pixels remain unchanged.
+  detection_scale:
+    flag: --detection-scale
+    type: multi_choice
+    metavar: SCALE
+    choices: [full, tiled]
+    default: [full]
+    help: Full image and/or overlapping native-resolution tiles.
+  fusion:
+    flag: --fusion
+    type: choice
+    choices: [union, semantic-guided]
+    default: union
+    help: Union all selected candidates or gate spatial detections using Qwen.
+  detect_target:
+    flag: --detect-target
+    type: choice
+    choices: [timestamps, overlays, all-text]
+    default: overlays
+    help: Semantic target for Qwen; other detectors remain general text detectors.
+  compare_detectors:
+    flag: --compare-detectors
+    type: flag
+    default: false
+    help: Save each detector's individual full-image overlay and mask.
+  ocr_device:
+    flag: --ocr-device
+    type: choice
+    choices: [cpu, cuda]
+    default: cpu
+    help: PaddleOCR execution device.
+  det_thresh:
+    flag: --det-thresh
+    type: number
+    default: null
+    minimum: 0.001
+    maximum: 1.0
+    help: Paddle pixel probability threshold (config default 0.20).
+  det_box_thresh:
+    flag: --det-box-thresh
+    type: number
+    default: null
+    minimum: 0.001
+    maximum: 1.0
+    help: Paddle candidate box score threshold (config default 0.35).
+  det_unclip_ratio:
+    flag: --det-unclip-ratio
+    type: number
+    default: null
+    minimum: 0.01
+    help: Paddle text polygon expansion ratio (config default 1.5).
+  det_limit_side_len:
+    flag: --det-limit-side-len
+    type: integer
+    default: null
+    minimum: 32
+    help: Paddle detection maximum side length (config default 2560).
+  clahe_clip_limit:
+    flag: --clahe-clip-limit
+    type: number
+    default: null
+    minimum: 0.01
+    help: CLAHE luminance clip limit (config default 2.0).
+  rotations:
+    flag: --rotations
+    type: multi_choice
+    metavar: DEG
+    choices: ["0", "-45", "45", "-90", "90", "180", "-30", "30", "-60", "60", "-15", "15"]
+    default: ["0"]
+    help: Paddle-only detection view rotations in degrees, positive counterclockwise.
+  editors:
+    flag: --editors
+    type: multi_choice
+    metavar: EDITOR
+    choices: [qwen, firered, klein]
+    default: [firered]
+    help: Image editor backends to run sequentially.
+  dry_run:
+    flag: --dry-run
+    type: flag
+    default: false
+    help: Run OCR, masks and crop QC without loading an image editor.
+  recursive:
+    flag: --recursive
+    negative_flag: --no-recursive
+    type: toggle
+    default: false
+    help: Scan input subdirectories.
+  limit:
+    flag: --limit
+    type: integer
+    metavar: N
+    default: 0
+    minimum: 0
+    help: Process only the first N images; 0 means all.
+  include_regex:
+    flag: --include-regex
+    type: string
+    metavar: REGEX
+    default: null
+    help: Only repair OCR text matching this regular expression.
+  exclude_regex:
+    flag: --exclude-regex
+    type: string
+    metavar: REGEX
+    default: null
+    help: Ignore OCR text matching this regular expression.
+  seed:
+    flag: --seed
+    type: integer
+    metavar: N
+    default: 12345
+    minimum: 0
+    help: Base generation seed used by all selected editors.
+  force:
+    flag: --force
+    type: flag
+    default: false
+    help: Re-run OCR preparation and editor outputs.
+  force_edits:
+    flag: --force-edits
+    type: flag
+    default: false
+    help: Keep cached OCR preparation but re-run editor outputs.
